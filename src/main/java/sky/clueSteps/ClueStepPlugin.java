@@ -1,5 +1,6 @@
 package sky.clueSteps;
 
+import com.google.common.collect.ImmutableSet;
 import com.google.inject.Provides;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +16,7 @@ import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.Text;
 import javax.inject.Inject;
 import java.util.ArrayList;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -47,6 +49,27 @@ public class ClueStepPlugin extends Plugin
 	private static final Pattern HARD_PATTERN = Pattern.compile("You have completed (\\d+) steps? on this hard clue scroll\\.");
 	private static final Pattern ELITE_PATTERN = Pattern.compile("You have completed (\\d+) steps? on this elite clue scroll\\.");
 	private static final Pattern MASTER_PATTERN = Pattern.compile("You have completed (\\d+) steps? on this master clue scroll\\.");
+
+	// Containers that always hand out a brand new clue of a tier that has a single item id for
+	// every step, meaning the step counter has to be reset instead of incremented.
+	private static final Set<Integer> BEGINNER_CLUE_CONTAINERS = ImmutableSet.of(
+		ItemID.CLUE_NEST_BEGINNER,
+		ItemID.CLUE_BOTTLE_BEGINNER,
+		ItemID.CLUE_GEODE_BEGINNER,
+		ItemID.SCROLL_BOX_BEGINNER
+	);
+
+	private static final Set<Integer> MASTER_CLUE_CONTAINERS = ImmutableSet.of(
+		ItemID.SCROLL_BOX_MASTER
+	);
+
+	private static final Set<String> CONTAINER_OPEN_OPTIONS = ImmutableSet.of("Open", "Search");
+
+	// The clue is handed out a tick or two after the container is opened, depending on latency
+	private static final int CONTAINER_OPEN_EXPIRY_TICKS = 5;
+
+	private ClueStepType openedContainer;
+	private int openedContainerTick;
 
 	private boolean loginFlag;
 
@@ -105,6 +128,7 @@ public class ClueStepPlugin extends Plugin
 			case HOPPING:
 			case LOGGING_IN:
 				loginFlag = true;
+				openedContainer = null;
 				break;
 		}
 	}
@@ -246,6 +270,44 @@ public class ClueStepPlugin extends Plugin
 	}
 
 	@Subscribe
+	public void onMenuOptionClicked(MenuOptionClicked event)
+	{
+		if (!event.isItemOp() || !CONTAINER_OPEN_OPTIONS.contains(event.getMenuOption()))
+		{
+			return;
+		}
+
+		final int itemId = event.getItemId();
+
+		if (BEGINNER_CLUE_CONTAINERS.contains(itemId))
+		{
+			openedContainer = ClueStepType.BEGINNER_CLUE;
+			openedContainerTick = client.getTickCount();
+		}
+		else if (MASTER_CLUE_CONTAINERS.contains(itemId))
+		{
+			openedContainer = ClueStepType.MASTER_CLUE;
+			openedContainerTick = client.getTickCount();
+		}
+	}
+
+	/**
+	 * Whether the clue that is being handed out came from a clue container (nest, bottle, geode or
+	 * scroll box) that was just opened. Those always contain a fresh clue, so its step counter has
+	 * to be reset instead of incremented.
+	 */
+	private boolean cameFromContainer(ClueStepType type)
+	{
+		if (openedContainer != type || client.getTickCount() - openedContainerTick > CONTAINER_OPEN_EXPIRY_TICKS)
+		{
+			return false;
+		}
+
+		openedContainer = null;
+		return true;
+	}
+
+	@Subscribe
 	public void onWidgetLoaded(WidgetLoaded event) {
 		if (event.getGroupId() == InterfaceID.DIALOG_SPRITE) {
 			clientThread.invokeLater(() -> {
@@ -280,7 +342,7 @@ public class ClueStepPlugin extends Plugin
 				ClueWithConfig clueType = ClueWithConfig.findItem(clueID);
 				if (clueType == null) { return ;}
 
-				int steps = getClueSteps(clueType.getConfigKey()) + 1;
+				int steps = cameFromContainer(clueType.getType()) ? 0 : getClueSteps(clueType.getConfigKey()) + 1;
 
 				switch (clueType.getType()){
 					case BEGINNER_CLUE:
